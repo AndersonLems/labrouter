@@ -391,6 +391,25 @@ func (a *API) Router() http.Handler {
 			a.Service.Store.Event("4 VALUE CHANGE", "") // prompt an Inform so the ACS refreshes the host list
 			write(w, 200, map[string]int{"count": v.Count})
 		})
+		r.Get("/api/lab/phantoms", func(w http.ResponseWriter, r *http.Request) {
+			ph := cwmp.Phantoms{Service: a.Service}
+			write(w, 200, map[string]any{"max": cwmp.MaxPhantoms, "phantoms": ph.List()})
+		})
+		r.Put("/api/lab/phantoms", func(w http.ResponseWriter, r *http.Request) {
+			var v struct {
+				Phantoms []cwmp.Phantom `json:"phantoms"`
+			}
+			if decode(w, r, &v) != nil {
+				fail(w, 400, fmt.Errorf("JSON inválido"))
+				return
+			}
+			if e := (cwmp.Phantoms{Service: a.Service}).Set(v.Phantoms); e != nil {
+				fail(w, 422, e)
+				return
+			}
+			a.Service.Store.Record("audit", "admin", "lab.phantoms", fmt.Sprintf("sucesso; %d CPEs fantasma", len(v.Phantoms)))
+			write(w, 200, map[string]int{"count": len(v.Phantoms)})
+		})
 		r.Get("/api/logs", func(w http.ResponseWriter, r *http.Request) { write(w, 200, a.Service.Store.Records("audit")) })
 		r.Get("/api/backups", func(w http.ResponseWriter, r *http.Request) { write(w, 200, a.Service.Store.Backups()) })
 		r.Post("/api/backups", func(w http.ResponseWriter, r *http.Request) {

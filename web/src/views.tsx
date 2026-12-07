@@ -329,6 +329,39 @@ export function AcsHosts({request,notify}:{request:(p:string,m?:string,d?:unknow
  </Panel>;
 }
 
+/* ---------- simulated CPEs: ghost devices that Inform to the ACS as separate equipment ---------- */
+const phantomPresets:Data[]=[
+ {label:'Huawei AX2 · PPPoE',manufacturer:'Huawei',oui:'001882',product_class:'AX2',software_version:'V5R020C10',hardware_version:'RevA',mode:'pppoe'},
+ {label:'ZTE XCV · IPoE',manufacturer:'ZTE',oui:'0015EB',product_class:'XCV',software_version:'V9.0.10P2',hardware_version:'V1.0',mode:'ipoe'},
+ {label:'TP-Link Archer · PPPoE',manufacturer:'TP-Link',oui:'50C7BF',product_class:'Archer-AX',software_version:'1.3.0',hardware_version:'v1',mode:'pppoe'},
+ {label:'Nokia ONU · IPoE',manufacturer:'Nokia',oui:'D4A02A',product_class:'G-240W',software_version:'3FE-R10',hardware_version:'v2',mode:'ipoe'},
+];
+const randHex=(n:number)=>Array.from({length:n},()=>Math.floor(Math.random()*16).toString(16)).join('').toUpperCase();
+export function AcsPhantoms({request,notify}:{request:(p:string,m?:string,d?:unknown)=>Promise<any>,notify:(m:string)=>void}){
+ const [list,setList]=useState<Data[]|null>(null),[max,setMax]=useState(8),[saving,setSaving]=useState(false),[dirty,setDirty]=useState(false);
+ const load=()=>request('lab/phantoms').then(d=>{setList(d.phantoms||[]);setMax(d.max||8);setDirty(false)}).catch(e=>notify(e.message));
+ React.useEffect(()=>{load()},[]);
+ const set=(rows:Data[])=>{setList(rows);setDirty(true)};
+ const upd=(i:number,k:string,v:any)=>set((list||[]).map((r,j)=>j===i?{...r,[k]:v}:r));
+ const add=(p:Data)=>{const cur=list||[];if(cur.length>=max){notify(`Máximo de ${max} CPEs simulados.`);return}const{label,...base}=p;set([...cur,{...base,serial:`LAB-${(base.product_class||'CPE').replace(/[^A-Za-z0-9]/g,'')}-${randHex(4)}`}])};
+ async function save(){setSaving(true);try{await request('lab/phantoms','PUT',{phantoms:list});notify('CPEs simulados atualizados. Cada CPE ativo aparece no ACS no próximo Inform; os desligados deixam de informar e caem como offline.');await load()}catch(e){notify((e as Error).message)}finally{setSaving(false)}}
+ const n=(list||[]).length,on=(list||[]).filter(r=>!r.disabled).length;
+ return <Panel title="CPEs simulados (fantasmas no ACS)" icon={Server} className="spaced" actions={<span className="subtle">{on} ligados · {n}/{max}</span>}>
+  <div className="notice"><AlertTriangle size={18}/><div><strong>Equipamentos fictícios, só para o ACS</strong><span>Cada CPE faz Inform ao mesmo ACS com identidade própria (OUI · Product Class · Serial), aparecendo como um device separado no painel — com variedade de fabricante, modelo e modo WAN. Não usam rádio, DHCP, firewall nem rota do host, e nunca retornam Fault. Desligar um CPE o faz parar de informar e cair como offline no ACS.</span></div></div>
+  <div className="preset-row">{phantomPresets.map(p=><button key={p.label} type="button" className="button" onClick={()=>add(p)}><Plus size={14}/>{p.label}</button>)}<button type="button" className="button" onClick={()=>add({manufacturer:'',oui:'',product_class:'',software_version:'1.0.0',hardware_version:'v1',mode:'pppoe'})}><Plus size={14}/>CPE personalizado</button></div>
+  {list?n?<div className="table-scroll"><table className="phantom-table"><thead><tr><th>Ligado</th><th>Fabricante</th><th>OUI</th><th>Product Class</th><th>Serial</th><th>Firmware</th><th>Modo WAN</th><th></th></tr></thead><tbody>{list.map((r,i)=><tr key={i} className={r.disabled?'row-off':''}>
+   <td><input type="checkbox" className="sw" checked={!r.disabled} title={r.disabled?'Desligado (offline no ACS)':'Ligado'} onChange={e=>upd(i,'disabled',!e.target.checked)}/></td>
+   <td><input className="cell" value={r.manufacturer||''} onChange={e=>upd(i,'manufacturer',e.target.value)} placeholder="Huawei"/></td>
+   <td><input className="cell mono" value={r.oui||''} maxLength={6} onChange={e=>upd(i,'oui',e.target.value.toUpperCase().replace(/[^0-9A-F]/g,''))} placeholder="001882"/></td>
+   <td><input className="cell" value={r.product_class||''} onChange={e=>upd(i,'product_class',e.target.value)} placeholder="AX2"/></td>
+   <td><input className="cell mono" value={r.serial||''} onChange={e=>upd(i,'serial',e.target.value)} placeholder="LAB-AX2-0001"/></td>
+   <td><input className="cell" value={r.software_version||''} onChange={e=>upd(i,'software_version',e.target.value)} placeholder="V5R020C10"/></td>
+   <td><select className="cell" value={r.mode||'pppoe'} onChange={e=>upd(i,'mode',e.target.value)}><option value="pppoe">PPPoE</option><option value="ipoe">IPoE</option></select></td>
+   <td><button type="button" className="icon-button" title="Remover" onClick={()=>set(list.filter((_,j)=>j!==i))}><Trash2 size={15}/></button></td></tr>)}</tbody></table></div>:<Empty>Nenhum CPE simulado. Escolha um modelo acima para adicionar em um clique.</Empty>:<Empty>Carregando…</Empty>}
+  <div className="form-footer"><span><Lock size={14}/> Alterações auditadas</span><button className="primary" disabled={saving||!dirty} onClick={save}>{saving?<Clock size={15} className="spin"/>:<Check size={15}/>}Aplicar</button></div>
+ </Panel>;
+}
+
 /* ---------- PPPoE dialer + simulated BRAS ---------- */
 const pppState:Record<string,[string,'good'|'warn'|'bad'|undefined]>={Connected:['Conectado','good'],Connecting:['Conectando…','warn'],Disconnected:['Desconectado','bad'],Unconfigured:['Desativado',undefined]};
 const pppError:Record<string,string>={ERROR_NONE:'Nenhum erro',ERROR_AUTHENTICATION_FAILURE:'Falha de autenticação (usuário/senha recusados pelo BRAS)',ERROR_NO_ANSWER:'BRAS não respondeu à descoberta PPPoE (PADO/PADS)',ERROR_ISP_TIME_OUT:'BRAS parou de responder (LCP echo)',ERROR_ISP_DISCONNECT:'Sessão encerrada pelo BRAS',ERROR_IP_CONFIGURATION:'Falha na negociação de IP (IPCP)',ERROR_UNKNOWN:'Erro desconhecido'};

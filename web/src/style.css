@@ -187,3 +187,12 @@ code,.mono{font-family:ui-monospace,SFMono-Regular,monospace;font-size:10.5px}
 .sim-control>div:first-child{flex:1;min-width:240px}
 .sim-input{display:flex;gap:8px;align-items:center}
 .sim-input input{width:80px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:9px 10px}
+.preset-row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+.phantom-table td,.phantom-table th{padding:9px 11px}
+.phantom-table td:first-child{font-family:inherit}
+.phantom-table input.cell,.phantom-table select.cell{background:var(--input);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:8px 9px;width:100%;min-width:92px}
+.phantom-table input.cell.mono{font-family:ui-monospace,SFMono-Regular,monospace}
+.phantom-table tr.row-off{opacity:.55}
+.sw{appearance:none;min-width:34px;width:34px;height:19px;border-radius:12px;background:#434e60;position:relative;cursor:pointer}
+.sw:before{content:'';width:13px;height:13px;background:#c4cbd6;position:absolute;top:3px;left:3px;border-radius:50%;transition:.2s}
+.sw:checked{background:#3979ee}.sw:checked:before{transform:translateX(15px);background:#fff}

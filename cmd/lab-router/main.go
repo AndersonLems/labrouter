@@ -109,6 +109,19 @@ func run() error {
 		a := cwmp.New(cwmp.Model{Service: svc})
 		manager := traversal.New(s, a.QueueRequest)
 		go manager.Run(ctx)
+		// Ghost connection requests: LAB_PHANTOM_CR_LISTEN=172.24.0.1:7549 serves
+		// them and advertises http://<addr>/<id> so the ACS can "Summon" ghosts.
+		if crAddr := os.Getenv("LAB_PHANTOM_CR_LISTEN"); crAddr != "" {
+			cwmp.PhantomCRBase = "http://" + crAddr
+			crServer := &http.Server{Addr: crAddr, Handler: cwmp.PhantomCRHandler(cwmp.Phantoms{Service: svc}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 16 << 10}
+			go func() { <-ctx.Done(); crServer.Shutdown(context.Background()) }()
+			go func() {
+				if e := crServer.ListenAndServe(); e != nil && e != http.ErrServerClosed {
+					log.Printf("Connection Request dos fantasmas indisponível em %s: %v", crAddr, e)
+				}
+			}()
+		}
+		go cwmp.Phantoms{Service: svc}.Run(ctx) // lab-only ghost CPEs (AX2/XCV)
 		server := &http.Server{Addr: "127.0.0.1:7548", Handler: a.ConnectionHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 16 << 10}
 		go func() { <-ctx.Done(); server.Shutdown(context.Background()) }()
 		go func() {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"lab-router/internal/model"
 	"lab-router/internal/system"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -49,6 +50,13 @@ func TestHostsRealAndSimulated(t *testing.T) {
 	}
 	if param(t, m, LANDev+"Hosts.HostNumberOfEntries") != "7" || param(t, m, WLAN+"TotalAssociations") != "6" {
 		t.Fatal("counters wrong")
+	}
+	// Real station byte counters surface per associated device; simulated hosts grow.
+	if param(t, m, WLAN+"AssociatedDevice.1.X_LAB_BytesReceived") != "12345" {
+		t.Fatalf("real station rx bytes not reported: %q", param(t, m, WLAN+"AssociatedDevice.1.X_LAB_BytesReceived"))
+	}
+	if rx, _ := strconv.ParseUint(param(t, m, WLAN+"AssociatedDevice.3.X_LAB_BytesReceived"), 10, 64); rx == 0 {
+		t.Fatal("simulated host rx bytes not growing")
 	}
 	if param(t, m, WLAN+"AssociatedDevice.1.LastDataTransmitRate") != "866700" || param(t, m, LANDev+"Hosts.Host.4.X_LAB_Simulated") != "true" || param(t, m, LANDev+"Hosts.Host.1.LeaseTimeRemaining") != "-1" {
 		t.Fatal("host parameters wrong")

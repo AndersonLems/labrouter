@@ -29,6 +29,8 @@ type Station struct {
 	Signal    int
 	TxBitrate string // e.g. "866.7 MBit/s"
 	Connected int
+	RxBytes   uint64 // cumulative, from "iw station dump"
+	TxBytes   uint64
 }
 
 type Host struct {
@@ -40,6 +42,8 @@ type Host struct {
 	Wireless     bool   `json:"wireless"`
 	Signal       int    `json:"signal"`
 	Bitrate      string `json:"bitrate"`
+	RxBytes      uint64 `json:"rx_bytes"`
+	TxBytes      uint64 `json:"tx_bytes"`
 	Simulated    bool   `json:"simulated"`
 }
 
@@ -72,6 +76,10 @@ func ParseStations(text string) []Station {
 			}
 		case "connected time":
 			cur.Connected, _ = strconv.Atoi(strings.Fields(v + " 0")[0])
+		case "rx bytes":
+			cur.RxBytes, _ = strconv.ParseUint(strings.Fields(v+" 0")[0], 10, 64)
+		case "tx bytes":
+			cur.TxBytes, _ = strconv.ParseUint(strings.Fields(v+" 0")[0], 10, 64)
 		}
 	}
 	return out
@@ -103,19 +111,24 @@ var simProfiles = []struct {
 	name   string
 	signal int
 	rate   string
-}{{"sim-notebook", -48, "866.7 MBit/s"}, {"sim-smartphone", -57, "433.3 MBit/s"}, {"sim-smarttv", -63, "200.0 MBit/s"}, {"sim-tablet", -71, "65.0 MBit/s"}}
+	dlBps  uint64 // synthetic download rate (bytes/s) — distinct per profile so the
+	// "top consumers" chart ranks them; absolute value is irrelevant to Taxa(/s).
+}{{"sim-notebook", -48, "866.7 MBit/s", 1_500_000}, {"sim-smartphone", -57, "433.3 MBit/s", 600_000}, {"sim-smarttv", -63, "200.0 MBit/s", 900_000}, {"sim-tablet", -71, "65.0 MBit/s", 150_000}}
 
 // simulatedHosts picks deterministic MACs (locally administered 02:5a:b0:…) and
 // free IPs from the top of the DHCP pool, skipping addresses already leased.
 func simulatedHosts(n int, end string, used map[string]bool) []Host {
 	out := []Host{}
 	ip := net.ParseIP(end).To4()
+	now := uint64(time.Now().Unix())
 	for i := 0; i < n && ip != nil; i++ {
 		for used[ip.String()] {
 			ip = prevIP(ip)
 		}
 		p := simProfiles[i%len(simProfiles)]
-		out = append(out, Host{MAC: fmt.Sprintf("02:5a:b0:00:00:%02x", i+1), IP: ip.String(), Hostname: fmt.Sprintf("%s-%d", p.name, i+1), Active: true, Wireless: true, Signal: p.signal, Bitrate: p.rate, Simulated: true})
+		// Linear counters: Rx = dlBps·t, Tx = one tenth of it (asymmetric link).
+		rx, tx := p.dlBps*now, p.dlBps/10*now
+		out = append(out, Host{MAC: fmt.Sprintf("02:5a:b0:00:00:%02x", i+1), IP: ip.String(), Hostname: fmt.Sprintf("%s-%d", p.name, i+1), Active: true, Wireless: true, Signal: p.signal, Bitrate: p.rate, RxBytes: rx, TxBytes: tx, Simulated: true})
 		used[ip.String()] = true
 		ip = prevIP(ip)
 	}
@@ -156,12 +169,12 @@ func (m Model) Hosts() []Host {
 		if name == "*" {
 			name = ""
 		}
-		out = append(out, Host{MAC: mac, IP: l.IP, Hostname: name, LeaseExpires: l.Expires, Active: assoc, Wireless: assoc, Signal: s.Signal, Bitrate: s.TxBitrate})
+		out = append(out, Host{MAC: mac, IP: l.IP, Hostname: name, LeaseExpires: l.Expires, Active: assoc, Wireless: assoc, Signal: s.Signal, Bitrate: s.TxBitrate, RxBytes: s.RxBytes, TxBytes: s.TxBytes})
 		seen[mac], used[l.IP] = true, true
 	}
 	for mac, s := range stations { // associated but without a lease (static IP or pending DHCP)
 		if !seen[mac] {
-			out = append(out, Host{MAC: mac, Active: true, Wireless: true, Signal: s.Signal, Bitrate: s.TxBitrate})
+			out = append(out, Host{MAC: mac, Active: true, Wireless: true, Signal: s.Signal, Bitrate: s.TxBitrate, RxBytes: s.RxBytes, TxBytes: s.TxBytes})
 		}
 	}
 	if gw, _, ok := strings.Cut(c.LAN.CIDR, "/"); ok {
@@ -217,6 +230,8 @@ func (m Model) hostParameters(add func(n, t, v string, w bool)) {
 			add(a+"AssociatedDeviceAuthenticationState", "boolean", "true", false)
 			add(a+"LastDataTransmitRate", "string", kbps(h.Bitrate), false)
 			add(a+"X_LAB_SignalStrength", "int", strconv.Itoa(h.Signal), false)
+			add(a+"X_LAB_BytesReceived", "unsignedLong", strconv.FormatUint(h.RxBytes, 10), false)
+			add(a+"X_LAB_BytesSent", "unsignedLong", strconv.FormatUint(h.TxBytes, 10), false)
 			add(a+"X_LAB_Simulated", "boolean", b(h.Simulated), false)
 		}
 	}

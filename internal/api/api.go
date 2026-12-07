@@ -424,6 +424,7 @@ func (a *API) Router() http.Handler {
 				fail(w, 409, fmt.Errorf("reboot lógico falhou"))
 				return
 			}
+			a.Service.Store.Put(cwmp.RebootTimeKey, time.Now().Unix())
 			a.Service.Store.Event("1 BOOT", "")
 			a.Service.Store.Record("audit", "admin", "logical.reboot", "sucesso")
 			write(w, 200, map[string]bool{"ok": true})

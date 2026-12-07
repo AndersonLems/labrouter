@@ -10,7 +10,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// RebootTimeKey stores the Unix time of the last logical reboot so UpTime can
+// reset on an ACS/local reboot even though the host process keeps running.
+const RebootTimeKey = "last_reboot"
 
 const Root = "InternetGatewayDevice."
 const WLAN = Root + "LANDevice.1.WLANConfiguration.1."
@@ -39,6 +44,24 @@ type Model struct {
 	ReadPPPoE    func() network.PPPoEStatus
 }
 
+// uptimeSeconds reports time since the last logical reboot (ACS or local
+// button), bounded by the real OS uptime so a physical reboot of the host still
+// wins. Without a recorded reboot it falls back to the OS uptime.
+func (m Model) uptimeSeconds() int64 {
+	var sys int64
+	if f := strings.Fields(system.Read("/proc/uptime")); len(f) > 0 {
+		s, _, _ := strings.Cut(f[0], ".")
+		sys, _ = strconv.ParseInt(s, 10, 64)
+	}
+	var last int64
+	if m.Service.Store.Get(RebootTimeKey, &last) == nil && last > 0 {
+		if since := time.Now().Unix() - last; since >= 0 && since < sys {
+			return since
+		}
+	}
+	return sys
+}
+
 func (m Model) Parameters() ([]Parameter, error) {
 	c, e := m.Service.Store.Config()
 	if e != nil {
@@ -64,11 +87,7 @@ func (m Model) Parameters() ([]Parameter, error) {
 	add(Root+"DeviceInfo.SerialNumber", "string", c.CWMP.Serial, false)
 	add(Root+"DeviceInfo.SoftwareVersion", "string", "0.1.0", false)
 	add(Root+"DeviceInfo.HardwareVersion", "string", "Linux", false)
-	up := strings.Fields(system.Read("/proc/uptime"))
-	if len(up) > 0 {
-		seconds, _, _ := strings.Cut(up[0], ".")
-		add(Root+"DeviceInfo.UpTime", "unsignedInt", seconds, false)
-	}
+	add(Root+"DeviceInfo.UpTime", "unsignedInt", strconv.FormatInt(m.uptimeSeconds(), 10), false)
 	add(Root+"DeviceInfo.ProcessStatus.CPUUsage", "unsignedInt", strconv.Itoa(CPUUsage()), false)
 	memTotal, memFree := MemoryKiB()
 	add(Root+"DeviceInfo.MemoryStatus.Total", "unsignedInt", strconv.FormatUint(memTotal, 10), false)

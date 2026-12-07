@@ -8,6 +8,7 @@ import (
 	"lab-router/internal/network"
 	"sort"
 	"strings"
+	"time"
 )
 
 const Namespace = "urn:dslforum-org:cwmp-1-0"
@@ -214,6 +215,7 @@ func (m Model) Handle(ctx context.Context, rpc Node) (body string, after func(),
 		body = "<cwmp:RebootResponse/>"
 		after = func() {
 			if network.Reboot() == nil {
+				m.Service.Store.Put(RebootTimeKey, time.Now().Unix())
 				m.Service.Store.Event("1 BOOT", "")
 				m.Service.Store.Event("M Reboot", key)
 				m.Service.Store.Record("audit", "ACS", "logical.reboot", "sucesso")

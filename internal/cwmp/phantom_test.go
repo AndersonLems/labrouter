@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestPhantomInformsWithDistinctIdentity(t *testing.T) {
@@ -217,5 +218,50 @@ func TestPhantomTR181Tree(t *testing.T) {
 	}
 	if (Phantom{OUI: "02A181", Manufacturer: "x", ProductClass: "x", Serial: "x", Mode: "pppoe", DataModel: "tr999"}).validate() == nil {
 		t.Fatal("invalid data_model accepted")
+	}
+}
+
+func TestPhantomRebootResetsUptime(t *testing.T) {
+	p := DefaultPhantoms()[0]
+	id := p.id()
+	t.Cleanup(func() {
+		phantomReboots.Lock()
+		delete(phantomReboots.requested, id)
+		delete(phantomReboots.at, id)
+		delete(phantomReboots.bootPending, id)
+		phantomReboots.Unlock()
+	})
+	before := p.uptime()
+
+	_, rpc, e := Parse([]byte(Envelope("r", "<cwmp:Reboot><CommandKey>k</CommandKey></cwmp:Reboot>")))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if body := p.handle(rpc); !strings.Contains(body, "RebootResponse") {
+		t.Fatalf("want RebootResponse, got %s", body)
+	}
+	// Like a real CPE, nothing changes until the session ends.
+	if got := p.uptime(); got < before {
+		t.Fatalf("uptime changed mid-session: %d < %d", got, before)
+	}
+
+	// Session ended; the ghost came back up 30 s ago.
+	if !applyPhantomReboot(id, time.Now().Add(-30*time.Second)) {
+		t.Fatal("reboot request was lost")
+	}
+	if got := p.uptime(); got < 29 || got > 31 {
+		t.Fatalf("uptime after reboot = %d, want ~30", got)
+	}
+	if w := p.wanUptime(); w > p.uptime() {
+		t.Fatalf("WAN uptime %d > box uptime %d", w, p.uptime())
+	}
+	if !phantomBootPending(id) {
+		t.Fatal("next Inform must carry 1 BOOT + M Reboot")
+	}
+	if applyPhantomReboot(id, time.Now()) {
+		t.Fatal("one Reboot RPC must apply only once")
+	}
+	if other := DefaultPhantoms()[1]; other.uptime() < 60 {
+		t.Fatal("rebooting one ghost must not touch the others")
 	}
 }

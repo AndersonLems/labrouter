@@ -8,8 +8,10 @@ package cwmp
 // vendors, models and WAN modes (PPPoE vs IPoE) without extra hardware.
 //
 // Safety: phantoms are deliberately read-only toward the ACS. They answer
-// GetParameterValues/GetParameterNames from a small static tree, acknowledge
-// SetParameterValues/Reboot/etc. without doing anything, and never raise a
+// GetParameterValues/GetParameterNames from a small static tree, keep
+// SetParameterValues in memory, simulate Reboot (UpTime back to zero and a
+// "1 BOOT"/"M Reboot" Inform a few seconds later), acknowledge
+// FactoryReset/Download/etc. without doing anything, and never raise a
 // SOAP Fault for an unknown parameter (they return it empty instead). A ghost
 // that never faults cannot pile faulted tasks onto a self-hosted ACS.
 
@@ -168,7 +170,67 @@ func (p Phantom) externalIP() string {
 	return fmt.Sprintf("100.64.%d.%d", h[0], int(h[1])%254+1)
 }
 
+// phantomRebootDelay is how long a ghost stays "rebooting" (silent) between the
+// RebootResponse and its "1 BOOT"/"M Reboot" Inform, like a real CPE.
+var phantomRebootDelay = 20 * time.Second
+
+// phantomReboots tracks ACS-requested reboots per ghost id, in memory: a process
+// restart power-cycles every ghost back to its stable base uptime anyway.
+//   - requested: Reboot RPC answered in the current session (applied when it ends)
+//   - at: when the ghost "came back up"; UpTime counts from here
+//   - bootPending: the next Inform must carry "1 BOOT" + "M Reboot"
+var phantomReboots = struct {
+	sync.Mutex
+	requested   map[string]bool
+	at          map[string]time.Time
+	bootPending map[string]bool
+}{requested: map[string]bool{}, at: map[string]time.Time{}, bootPending: map[string]bool{}}
+
+// requestReboot is called from handle: a real CPE only reboots after the
+// session ends, so the reboot itself is applied by applyReboot.
+func requestPhantomReboot(id string) {
+	phantomReboots.Lock()
+	phantomReboots.requested[id] = true
+	phantomReboots.Unlock()
+}
+
+// applyPhantomReboot turns a pending request into a reboot that "finished" at
+// now; it reports whether there was one.
+func applyPhantomReboot(id string, now time.Time) bool {
+	phantomReboots.Lock()
+	defer phantomReboots.Unlock()
+	if !phantomReboots.requested[id] {
+		return false
+	}
+	delete(phantomReboots.requested, id)
+	phantomReboots.at[id] = now
+	phantomReboots.bootPending[id] = true
+	return true
+}
+
+func phantomRebootedAt(id string) (time.Time, bool) {
+	phantomReboots.Lock()
+	defer phantomReboots.Unlock()
+	at, ok := phantomReboots.at[id]
+	return at, ok
+}
+
+func phantomBootPending(id string) bool {
+	phantomReboots.Lock()
+	defer phantomReboots.Unlock()
+	return phantomReboots.bootPending[id]
+}
+
+func clearPhantomBootPending(id string) {
+	phantomReboots.Lock()
+	delete(phantomReboots.bootPending, id)
+	phantomReboots.Unlock()
+}
+
 func (p Phantom) uptime() int64 {
+	if at, ok := phantomRebootedAt(p.id()); ok {
+		return max(int64(time.Since(at).Seconds()), 0)
+	}
 	h := sha1.Sum([]byte(p.Serial))
 	base := int64(h[2])*3600 + int64(h[3])*60 // 0–~10 days of pre-existing uptime
 	return base + int64(time.Since(phantomBoot).Seconds())
@@ -224,6 +286,9 @@ func (p Phantom) mac(salt string) string {
 
 // wanUptime is how long the WAN session has been up: a bit less than the box.
 func (p Phantom) wanUptime() int64 {
+	if _, ok := phantomRebootedAt(p.id()); ok {
+		return max(p.uptime()-15, 0) // after a reboot the PPP/DHCP comes up ~15 s after the box
+	}
 	h := sha1.Sum([]byte("wan-" + p.Serial))
 	up := p.uptime() - int64(h[0])*60
 	if up < 60 {
@@ -602,6 +667,7 @@ func (p Phantom) handle(rpc Node) string {
 	case "DeleteObject":
 		return "<cwmp:DeleteObjectResponse><Status>0</Status></cwmp:DeleteObjectResponse>"
 	case "Reboot":
+		requestPhantomReboot(p.id())
 		return "<cwmp:RebootResponse/>"
 	case "FactoryReset":
 		return "<cwmp:FactoryResetResponse/>"
@@ -760,16 +826,38 @@ func (ph Phantoms) Run(ctx context.Context) {
 			if kicked != "" && id != kicked {
 				continue
 			}
+			if at, ok := phantomRebootedAt(id); ok && time.Now().Before(at) {
+				continue // still "rebooting": silent, like a powered-off CPE
+			}
 			events := []string{"2 PERIODIC"}
 			if kicked != "" {
 				events = []string{"6 CONNECTION REQUEST"}
 			}
+			rebootInform := phantomBootPending(id)
+			if rebootInform {
+				events = []string{"1 BOOT", "M Reboot"}
+			}
 			if !booted[id] {
 				events = []string{"0 BOOTSTRAP", "1 BOOT"}
 			}
-			if e := p.session(ctx, c.CWMP.URL, c.CWMP.Username, c.CWMP.Password, events); e != nil {
+			e := p.session(ctx, c.CWMP.URL, c.CWMP.Username, c.CWMP.Password, events)
+			// The RPC may have been answered even if the session broke afterwards.
+			if applyPhantomReboot(id, time.Now().Add(phantomRebootDelay)) {
+				ph.Service.Store.Record("sessions", "FANTASMA", id, "reboot pedido pelo ACS")
+				time.AfterFunc(phantomRebootDelay, func() {
+					select {
+					case phantomKick <- id:
+					default: // queue busy: the next periodic Inform carries the boot events
+					}
+				})
+			}
+			if e != nil {
 				ph.Service.Store.Record("sessions", "FANTASMA", id, "falha: "+e.Error())
 				continue
+			}
+			if rebootInform {
+				clearPhantomBootPending(id)
+				ph.Service.Store.Record("sessions", "FANTASMA", id, "voltou do reboot")
 			}
 			if !booted[id] {
 				booted[id] = true

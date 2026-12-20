@@ -60,7 +60,8 @@ type Phantom struct {
 	// way real firmware/provisioning variants do, to test ACS templates.
 	PPPIndex int `json:"ppp_index,omitempty"`
 	// DataModel is "tr098" (default, InternetGatewayDevice.) or "tr181" (Device.).
-	DataModel string `json:"data_model,omitempty"`
+	DataModel string            `json:"data_model,omitempty"`
+	Telemetry *PhantomTelemetry `json:"telemetry,omitempty"`
 }
 
 // phantomValues keeps what the ACS wrote via SetParameterValues, per ghost, so a
@@ -158,6 +159,9 @@ func (p Phantom) validate() error {
 		return fmt.Errorf("ppp_index deve estar entre 1 e 8")
 	case p.DataModel != "" && p.DataModel != "tr098" && p.DataModel != "tr181":
 		return fmt.Errorf("data_model deve ser tr098 ou tr181")
+	}
+	if p.Telemetry != nil {
+		return p.Telemetry.validate()
 	}
 	return nil
 }
@@ -266,6 +270,7 @@ func (p Phantom) params() []Parameter {
 		p.wanParams(add, ip)
 		p.lanParams(add)
 	}
+	p.telemetryParams(add)
 	phantomValues.Lock()
 	for i := range out {
 		if v, ok := phantomValues.m[p.id()][out[i].Name]; ok {
@@ -416,7 +421,7 @@ func (p Phantom) lanParams(add func(n, t, v string)) {
 			add(a+"AssociatedDeviceIPAddress", "string", "192.168.1."+strconv.Itoa(101+i))
 			add(a+"AssociatedDeviceAuthenticationState", "boolean", "true")
 			add(a+"X_LAB_HostName", "string", c.name)
-			add(a+"X_LAB_SignalStrength", "int", strconv.Itoa(c.signal))
+			add(a+"X_LAB_SignalStrength", "int", strconv.Itoa(p.wifiSignal(c.signal)))
 		}
 		add(w+"TotalAssociations", "unsignedInt", strconv.Itoa(n))
 	}
@@ -551,7 +556,7 @@ func (p Phantom) tr181Params(add func(n, t, v string), ip string) {
 			a := ap + "AssociatedDevice." + strconv.Itoa(n) + "."
 			add(a+"MACAddress", "string", p.mac("host"+strconv.Itoa(i)))
 			add(a+"AuthenticationState", "boolean", "true")
-			add(a+"SignalStrength", "int", strconv.Itoa(c.signal))
+			add(a+"SignalStrength", "int", strconv.Itoa(p.wifiSignal(c.signal)))
 		}
 		add(ap+"AssociatedDeviceNumberOfEntries", "unsignedInt", strconv.Itoa(n))
 	}
@@ -820,6 +825,7 @@ func (ph Phantoms) Run(ctx context.Context) {
 		}
 		for _, p := range ph.List() {
 			if p.Disabled { // turned off in the panel: let it age out to offline in the ACS
+				p.pauseTraffic(time.Now())
 				continue
 			}
 			id := p.id()
